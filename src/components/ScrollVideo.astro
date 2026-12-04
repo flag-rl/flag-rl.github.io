@@ -4,6 +4,8 @@ import { Icon } from "astro-icon/components";
 
 interface Props extends HTMLAttributes<"video"> {
   src: string;
+  /** Alternate source used while the page is in dark mode (`src` is used in light mode). */
+  darkSrc?: string;
   /** Shown under the video when set. */
   caption?: string;
   /** Accessible description of the video content. */
@@ -20,6 +22,7 @@ interface Props extends HTMLAttributes<"video"> {
 
 const {
   src,
+  darkSrc,
   caption,
   alt = "Video illustration",
   threshold = 0.35,
@@ -47,7 +50,9 @@ const {
       data-scroll-audio={audioControls ? "true" : "false"}
       data-scroll-default-volume={defaultVolume}
       class="block aspect-video h-auto w-full"
-      src={src}
+      src={darkSrc ? undefined : src}
+      data-scroll-src-light={darkSrc ? src : undefined}
+      data-scroll-src-dark={darkSrc}
       aria-label={alt}
       loop={loop}
       muted={muted}
@@ -523,11 +528,65 @@ const {
     syncAudioUi(video);
   }
 
+  const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+  /** Mirrors the `dark` custom variant in global.css. */
+  function isDarkTheme(): boolean {
+    const theme = document.documentElement.dataset.theme;
+    if (theme === "dark") return true;
+    if (theme === "device") return darkSchemeQuery.matches;
+    return false;
+  }
+
+  /** Point a themed video at the source for the current theme, keeping playback state. */
+  function applyThemedSource(video: HTMLVideoElement) {
+    const lightSrc = video.dataset.scrollSrcLight;
+    const darkSrc = video.dataset.scrollSrcDark;
+    if (!lightSrc || !darkSrc) return;
+
+    const nextSrc = isDarkTheme() ? darkSrc : lightSrc;
+    if (video.getAttribute("src") === nextSrc) return;
+
+    const hadSource = video.hasAttribute("src");
+    const resumeAt = video.currentTime;
+    const wasPlaying = !video.paused;
+
+    video.src = nextSrc;
+    if (!hadSource) return;
+
+    video.addEventListener(
+      "loadedmetadata",
+      () => {
+        try {
+          video.currentTime = Math.min(resumeAt, video.duration || resumeAt);
+        } catch {
+          /* ignore seek errors */
+        }
+        if (wasPlaying) void video.play().catch(() => {});
+      },
+      { once: true },
+    );
+  }
+
+  function applyThemedSources() {
+    document
+      .querySelectorAll<HTMLVideoElement>("[data-scroll-video][data-scroll-src-dark]")
+      .forEach(applyThemedSource);
+  }
+
+  new MutationObserver(applyThemedSources).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+  darkSchemeQuery.addEventListener("change", applyThemedSources);
+
   function initScrollVideos() {
     document.querySelectorAll<HTMLVideoElement>("[data-scroll-video]").forEach((video) => {
       const figure = video.closest<HTMLElement>(".scroll-video");
       if (figure?.dataset.scrollVideoInit === "true") return;
       figure?.setAttribute("data-scroll-video-init", "true");
+
+      applyThemedSource(video);
 
       const frame = video.closest<HTMLElement>(".scroll-video__frame");
       const toggle = frame?.querySelector<HTMLButtonElement>("[data-scroll-video-toggle]");
