@@ -323,9 +323,73 @@ const {
     );
   }
 
+  /* Vendor-prefixed Fullscreen API (older Safari) and the iPhone-only video fullscreen. */
+  type WebkitDocument = Document & {
+    webkitFullscreenElement?: Element | null;
+    webkitExitFullscreen?: () => void;
+  };
+  type WebkitElement = HTMLElement & { webkitRequestFullscreen?: () => void };
+  type WebkitVideo = HTMLVideoElement & {
+    webkitEnterFullscreen?: () => void;
+    webkitSupportsFullscreen?: boolean;
+  };
+
+  function getFullscreenElement(): Element | null {
+    const doc = document as WebkitDocument;
+    return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+  }
+
+  function exitFullscreen() {
+    const doc = document as WebkitDocument;
+    if (doc.exitFullscreen) {
+      void doc.exitFullscreen().catch(() => {});
+    } else {
+      doc.webkitExitFullscreen?.();
+    }
+  }
+
+  /**
+   * Full screen the custom-controls frame where the browser allows it. iPhone
+   * Safari only lets a <video> go full screen, so fall back to its native player.
+   */
+  function enterFullscreen(frame: HTMLElement, video: HTMLVideoElement) {
+    const el = frame as WebkitElement;
+    if (typeof el.requestFullscreen === "function" && document.fullscreenEnabled) {
+      void el.requestFullscreen().catch(() => enterNativeVideoFullscreen(video));
+      return;
+    }
+    if (typeof el.webkitRequestFullscreen === "function") {
+      el.webkitRequestFullscreen();
+      return;
+    }
+    enterNativeVideoFullscreen(video);
+  }
+
+  function enterNativeVideoFullscreen(video: HTMLVideoElement) {
+    const v = video as WebkitVideo;
+    if (typeof v.webkitEnterFullscreen !== "function") return;
+    try {
+      v.webkitEnterFullscreen();
+    } catch {
+      // Not ready yet (no metadata): start playback, then retry once it can.
+      void video.play().catch(() => {});
+      video.addEventListener(
+        "loadedmetadata",
+        () => {
+          try {
+            v.webkitEnterFullscreen?.();
+          } catch {
+            /* give up */
+          }
+        },
+        { once: true },
+      );
+    }
+  }
+
   function syncFullscreenUi(frame: HTMLElement | null) {
     if (!frame) return;
-    const isFullscreen = document.fullscreenElement === frame;
+    const isFullscreen = getFullscreenElement() === frame;
     const enterIcon = frame.querySelector('[data-scroll-video-fs-icon="enter"]');
     const exitIcon = frame.querySelector('[data-scroll-video-fs-icon="exit"]');
     const fsBtn = frame.querySelector<HTMLButtonElement>("[data-scroll-video-fullscreen]");
@@ -632,16 +696,15 @@ const {
         event.stopPropagation();
         if (!frame) return;
 
-        if (document.fullscreenElement === frame) {
-          void document.exitFullscreen();
+        if (getFullscreenElement() === frame) {
+          exitFullscreen();
         } else {
-          void frame.requestFullscreen();
+          enterFullscreen(frame, video);
         }
       });
 
-      document.addEventListener("fullscreenchange", () => {
-        syncFullscreenUi(frame);
-      });
+      document.addEventListener("fullscreenchange", () => syncFullscreenUi(frame));
+      document.addEventListener("webkitfullscreenchange", () => syncFullscreenUi(frame));
 
       video.addEventListener("play", () => syncScrollVideoUi(video));
       video.addEventListener("pause", () => syncScrollVideoUi(video));
